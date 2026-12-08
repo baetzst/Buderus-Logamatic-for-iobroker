@@ -22,7 +22,7 @@ This script builds on community contributions:
 
 
 The CAN bus interface on the ESP8266 is based on:
-- [flyingflo/heat_can](https://github.com/flyingflo/heat_can): Firmware for the ESP8266 with MCP2515 CAN controller, which sends raw CAN messages over MQTT.
+- [baetzst/heat_can](https://github.com/baetzst/heat_can): Firmware for the ESP8266 with MCP2515 CAN controller, which sends raw CAN messages over MQTT.
 
 Many thanks to @flyingflo for the reverse-engineering work on the protocol!
 
