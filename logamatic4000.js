@@ -93,7 +93,10 @@ function DataTempCollector(bytecount, name) {
                     parent.bytesvalues[i] = byte;
                     if (i === 0) {
                         // byte0 is last -> compute (byte1 * 256 + byte0) / 10
-                        const coltemp_value = (parent.bytesvalues[1] * 256 + parent.bytesvalues[0]) / 10;
+                        // signed 16-bit (negative collector temperatures, e.g. frost)
+                        let raw16 = parent.bytesvalues[1] * 256 + parent.bytesvalues[0];
+                        if (raw16 & 0x8000) raw16 -= 65536;
+                        const coltemp_value = raw16 / 10;
                         return { [parent.name]: coltemp_value };
                     } else {
                         return null;
@@ -148,9 +151,10 @@ function DataUIntMultiByte(bytecount, name) {
                     parent.bytesvalues[i] = byte;
                     if (i === 0) {
                         // combine little-endian
+                        // unsigned; avoid '<<' / '|=' which overflow into negative numbers at 2^31
                         let v = 0;
-                        for (let j=0;j<bytecount;j++) {
-                            v |= (parent.bytesvalues[j] << (8*j));
+                        for (let j=bytecount-1;j>=0;j--) {
+                            v = v * 256 + parent.bytesvalues[j];
                         }
                         return { [parent.name]: v };
                     } else {
