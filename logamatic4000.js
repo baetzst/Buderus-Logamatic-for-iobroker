@@ -407,7 +407,7 @@ function MonSolar(monid, name) {
     this.datatypes[1] = DataSolBW2('Betriebswerte_2');
     this.datatypes[2] = DataSolBW3('Betriebswerte_3');
 
-    const coltemp = DataTempCollector(2, 'Collectortemperatur');
+    const coltemp = DataTempCollector(2, 'Kollektortemperatur');
     this.datatypes[3] = coltemp.byte(1);
     this.datatypes[4] = coltemp.byte(0);
 
