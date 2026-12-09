@@ -1,10 +1,22 @@
+
+/**
+ * logamatic.js
+ *
+ * Complete ioBroker JavaScript monitoring port of logamatic4000.py
+ * - Listens on a single mqtt state (adjust MQTT_STATE below)
+ * - Decodes all monitor_types and conf_types from the original Python file
+ * - Writes datapoints under 0_userdata.0.Heizung.Buderus.Monitor.<Name>.<Value>
+ * - Creates datapoints only when a decoded value exists (not null/undefined)
+ *
+ * Based on https://github.com/flyingflo/logamatic
+ */
+
 const MQTT_STATE = 'mqtt.0.heizung.burner.can.raw.recv'; // <-- adjust to your mqtt state
 const ROOT = '0_userdata.0.Heizung.Buderus';             // <-- adjust your destination
 
 // Utility: safe state creation / update
 function setDP(path, val) {
     if (val === null || val === undefined) return;
-    //const id = ROOT + '.' + path.replace(/\s+/g, '_').replace(/\//g, '_').replace(/\./g, '_');
     const id = ROOT + '.' + path.replace(/\s+/g, '_').replace(/\//g, '.');
     let stVal = val;
     if (typeof val === 'object') {
@@ -235,7 +247,49 @@ function DataWWStat2(name) {
         }
     };
 }
-
+// Kessel Betrieb Bitflags (für Index 7 / Wert 8)
+function DataKesselBetrieb(name) {
+    const map = [
+        'Abgastest',                // Bit 0 (LSB)
+        'Betriebsstunden 1. Stufe', // Bit 1
+        'Kesselschutz',             // Bit 2
+        'Unter Betrieb',            // Bit 3
+        'Leistung frei',            // Bit 4
+        'Leistung hoch',            // Bit 5
+        'Betriebsstunden 2. Stufe', // Bit 6
+        'Frei'                      // Bit 7 (MSB)
+    ];
+    return {
+        name: name,
+        decode: function(byte) {
+            if (byte === undefined) return null;
+            const flags = [];
+            for (let i=0;i<8;i++) if (byte & (1<<i)) flags.push(map[i]);
+            return { [this.name]: flags.length ? flags.join(', ') : 'none' };
+        }
+    };
+}
+function DataBrennerStatus(name) {
+    const map = [
+        'Abgastest',                        // Bit 0 (LSB)
+        'Brenner runter / aus',            // Bit 1
+        'Brenner Auto',                    // Bit 2
+        'Brenner 1. Stufe',                // Bit 3
+        'Brenner 2. Stufe',                // Bit 4
+        'Handschalter Modul in Stellung „0“', // Bit 5
+        'Handschalter Modul in Stellung „HAND“', // Bit 6
+        'Handschalter Modul in Stellung „AUT“' // Bit 7 (MSB)
+    ];
+    return {
+        name: name,
+        decode: function(byte) {
+            if (byte === undefined) return null;
+            const flags = [];
+            for (let i=0; i<8; i++) if (byte & (1<<i)) flags.push(map[i]);
+            return { [this.name]: flags.length ? flags.join(', ') : 'none' };
+        }
+    };
+}
 // Solar status and BW flags
 function DataSolStat1(name) {
     return {
@@ -369,9 +423,9 @@ function MonKessel(monid, name) {
     MonBase.call(this, monid, name, 42);
     this.datatypes[0] = DataTempVorl('Kesselvorlauf-Solltemperatur');
     this.datatypes[1] = DataTempVorl('Kesselvorlauf-Isttemperatur');
-    this.datatypes[7] = DataUint8Hex('Kesselstatus');
+    this.datatypes[7] = DataKesselBetrieb('Kesselstatus');
     this.datatypes[8] = DataUInt8('Brenner_Ansteuerung');
-    this.datatypes[34] = DataUint8Hex('Brennerstatus');
+    this.datatypes[34] = DataBrennerStatus('Brennerstatus');
 }
 MonKessel.prototype = Object.create(MonBase.prototype);
 MonKessel.prototype.constructor = MonKessel;
