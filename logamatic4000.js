@@ -1,14 +1,28 @@
-
-/**
- * logamatic.js
+/*
+ * Buderus Logamatic 4000 (ECO-BUS) monitor decoder for ioBroker, fed by the heat-can CAN gateway
+ * (raw CAN frames via the ioBroker MQTT adapter, decoded values written to datapoints)
  *
- * Complete ioBroker JavaScript monitoring port of logamatic4000.py
- * - Listens on a single mqtt state (adjust MQTT_STATE below)
- * - Decodes all monitor_types and conf_types from the original Python file
- * - Writes datapoints under 0_userdata.0.Heizung.Buderus.Monitor.<Name>.<Value>
- * - Creates datapoints only when a decoded value exists (not null/undefined)
+ * Copyright (c) 2025-2026 baetzst
+ * Licensed under the MIT License: https://opensource.org/licenses/MIT
  *
- * Based on https://github.com/flyingflo/logamatic
+ * Port of logamatic4000.py from https://github.com/flyingflo/logamatic (flyingflo)
+ *
+ * Requirements:
+ * - ioBroker JavaScript adapter (javascript.x)
+ * - ioBroker MQTT adapter (mqtt.x) that receives the raw frames of the CAN gateway
+ *   (https://github.com/baetzst/heat_can, topic <prefix>can/raw/recv, payload "rtr;pkid;b0 b1 ... b7")
+ * - Read-only: nothing is ever sent to the heating
+ *
+ * Decodes all monitor frames (heating circuits, hot water, boiler, configuration, solar, heat
+ * quantity) and the known configuration frames. A datapoint is created when its first value is
+ * decoded and is only updated when the value changes.
+ * Datapoints are written to <ROOT>.<Monitor>.<Value>, e.g. 0_userdata.0.Heizung.Buderus.Heizkreis_1.Vorlaufisttemperatur.
+ * Adjust MQTT_STATE and ROOT below. Wall-mounted boilers (0x92-0x99) all write to "Kessel"; with
+ * more than one boiler the values overwrite each other.
+ *
+ * Since version 1.1.0 the heat-can firmware can decode these values itself and publish them as
+ * MQTT topics (incl. Home Assistant discovery). This script then only remains necessary if you
+ * want the datapoint layout below.
  */
 
 const MQTT_STATE = 'mqtt.0.heizung.burner.can.raw.recv'; // <-- adjust to your mqtt state
