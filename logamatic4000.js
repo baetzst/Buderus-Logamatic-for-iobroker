@@ -14,7 +14,9 @@
  * - Read-only: nothing is ever sent to the heating
  *
  * Decodes all monitor frames (heating circuits, hot water, boiler, configuration, solar, heat
- * quantity) and the known configuration frames. A datapoint is created when its first value is
+ * quantity) and the configuration frames (settable parameters: heating circuits 1-8, hot water,
+ * boiler, strategy, solar, party/holiday of the switching clocks; names as in the Buderus document
+ * "Einstellbare Parameter Logamatic 4000", 05/2009). The controller only sends these on request. A datapoint is created when its first value is
  * decoded and is only updated when the value changes.
  * Datapoints are written to <ROOT>.<Monitor>.<Value>, e.g. 0_userdata.0.Heizung.Buderus.Heizkreis_1.Vorlaufisttemperatur.
  * Adjust MQTT_STATE and ROOT below. Wall-mounted boilers (0x92-0x99) all write to "Kessel"; with
@@ -548,23 +550,170 @@ function DataHKMode(name) {
     };
 }
 
+// Helpers for the settable parameters (configuration frames)
+const CONF_ENUM = {
+    onoff:   ['AUS', 'EIN'],
+    wtag:    ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag', 'täglich'],
+    hsys:    ['kein Heizsystem', 'Heizkörper', 'Konvektor', 'Fußboden', 'Fußpunkt', 'konstant', 'Raumregler', 'EIB'],
+    absenk:  ['Abschalt', 'Reduziert', 'Raumhalt', 'Außenhalt'],
+    folge:   ['Automatisch', 'Folge'],
+    solmode: ['Aus', 'Automatik', 'Ein'],
+    solverb: ['Automatisch', 'nur Speicher 1', 'nur Speicher 2'],
+    kfolge:  ['1-2-3', '2-1-3', '3-2-1', '1-3-2', '2-3-1', '3-1-2']   // values 1..6
+};
+// Text for a value list (value - base = list index), unknown values as Val_<n>
+function DataEnum(name, list, base) {
+    base = base || 0;
+    return {
+        name: name,
+        decode: function(byte) {
+            if (byte === undefined) return null;
+            const t = list[byte - base];
+            return { [this.name]: (byte >= base && t !== undefined) ? t : 'Val_' + byte };
+        }
+    };
+}
+// Value in steps (flue gas limit: 5 °C, glycol: 10 %)
+function DataScaled(name, factor) {
+    return {
+        name: name,
+        decode: function(byte) { return (byte === undefined) ? null : { [this.name]: byte * factor }; }
+    };
+}
+// Burner output in kW: upper byte = hundreds, lower byte = ones (hook 1 = first byte, hook 0 = second byte)
+function DataHektade(name) {
+    const parent = { name: name, bytesvalues: [0, 0] };
+    parent.bytehooks = [];
+    for (let i = 0; i < 2; i++) {
+        (function(i) {
+            parent.bytehooks[i] = {
+                name: parent.name + ' byte ' + i,
+                decode: function(byte) {
+                    parent.bytesvalues[i] = byte;
+                    if (i === 0) return { [parent.name]: parent.bytesvalues[1] * 100 + parent.bytesvalues[0] };
+                    return null;
+                }
+            };
+        })(i);
+    }
+    parent.byte = function(i) { return parent.bytehooks[i]; };
+    return parent;
+}
+
+// Settable parameters, names after "Einstellbare Parameter Logamatic 4000" (Buderus, 05/2009).
+// Index = block offset (multiples of 7) + byte number - 1. The controller only sends these frames on request.
 function ConfHeizkreis(monid, name) {
-    ConfBase.call(this, monid, name, 62);
+    ConfBase.call(this, monid, name, 69);
     this.datatypes[1] = DataTempAussen('T_Sommer');
     this.datatypes[2] = DataTempRaum('T_Nacht');
     this.datatypes[3] = DataTempRaum('T_Tag');
     this.datatypes[4] = DataHKMode('Modus');
+    this.datatypes[18] = DataUInt8('Auslegungstemperatur');
+    this.datatypes[57] = DataEnum('Heizsystem', CONF_ENUM.hsys);
+    this.datatypes[63] = DataEnum('Absenkart_Ferien', CONF_ENUM.absenk);
+    this.datatypes[64] = DataTempAussen('Aussenhalttemperatur_Ferien');
 }
 ConfHeizkreis.prototype = Object.create(ConfBase.prototype);
 ConfHeizkreis.prototype.constructor = ConfHeizkreis;
 
 function ConfWarmwasser(monid, name) {
-    ConfBase.call(this, monid, name, 41);
-    this.datatypes[10] = DataTempWW('T_s');
+    ConfBase.call(this, monid, name, 48);
+    this.datatypes[1] = DataEnum('Desinfektion', CONF_ENUM.onoff);
+    this.datatypes[2] = DataUInt8('Desinfektionstemperatur');
+    this.datatypes[3] = DataEnum('Desinfektionstag', CONF_ENUM.wtag);
+    this.datatypes[4] = DataUInt8('Desinfektionsstunde');
+    this.datatypes[10] = DataUInt8('T_s');
     this.datatypes[14] = DataHKMode('Modus');
+    this.datatypes[19] = DataUInt8('Zirkulationspumpenlaeufe_pro_Std');
+    this.datatypes[22] = DataHKMode('Betriebsart_Zirkulationspumpe');
+    this.datatypes[44] = DataUInt8('Uhrzeit_taegliche_Aufheizung');
 }
 ConfWarmwasser.prototype = Object.create(ConfBase.prototype);
 ConfWarmwasser.prototype.constructor = ConfWarmwasser;
+
+function ConfStrategie(monid, name) {
+    ConfBase.call(this, monid, name, 34);
+    this.datatypes[2] = DataEnum('Manuelle_Kesselfolge', CONF_ENUM.kfolge, 1);
+    this.datatypes[3] = DataEnum('Strategiefolge_1', CONF_ENUM.kfolge, 1);
+    this.datatypes[4] = DataEnum('Strategiefolge_2', CONF_ENUM.kfolge, 1);
+    this.datatypes[5] = DataEnum('Strategiefolge_3', CONF_ENUM.kfolge, 1);
+    this.datatypes[22] = DataUInt8('Anzahl_zu_sperrender_Kessel');
+    this.datatypes[23] = DataTempAussen('Lastbegrenzung_Aussentemperaturwert_1');
+    this.datatypes[24] = DataTempAussen('Lastbegrenzung_Aussentemperaturwert_2');
+    this.datatypes[30] = DataTempAussen('Strategie_Aussentemperaturgrenze_1');
+    this.datatypes[31] = DataTempAussen('Strategie_Aussentemperaturgrenze_2');
+}
+ConfStrategie.prototype = Object.create(ConfBase.prototype);
+ConfStrategie.prototype.constructor = ConfStrategie;
+
+function ConfKessel(monid, name) {
+    ConfBase.call(this, monid, name, 90);
+    this.datatypes[12] = DataScaled('Grenze_Abgastemperatur', 5);
+    this.datatypes[66] = DataTempAussen('Lastbegrenzung_2x1_stufiger_Brenner');
+    this.datatypes[73] = DataUInt8('Nachtabsenkung_Kesselkennlinie');
+    this.datatypes[74] = DataHKMode('Betriebsart_Kesselkennlinie');
+    const h_Maximale_Brennerleistung_Gas = DataHektade('Maximale_Brennerleistung_Gas');
+    this.datatypes[77] = h_Maximale_Brennerleistung_Gas.byte(1);
+    this.datatypes[78] = h_Maximale_Brennerleistung_Gas.byte(0);
+    const h_Minimale_Brennerleistung_Gas = DataHektade('Minimale_Brennerleistung_Gas');
+    this.datatypes[79] = h_Minimale_Brennerleistung_Gas.byte(1);
+    this.datatypes[80] = h_Minimale_Brennerleistung_Gas.byte(0);
+    const h_Maximale_Brennerleistung_Oel = DataHektade('Maximale_Brennerleistung_Oel');
+    this.datatypes[81] = h_Maximale_Brennerleistung_Oel.byte(1);
+    this.datatypes[82] = h_Maximale_Brennerleistung_Oel.byte(0);
+    const h_Minimale_Brennerleistung_Oel = DataHektade('Minimale_Brennerleistung_Oel');
+    this.datatypes[84] = h_Minimale_Brennerleistung_Oel.byte(1);
+    this.datatypes[85] = h_Minimale_Brennerleistung_Oel.byte(0);
+    this.datatypes[87] = DataUInt8('Korrekturpunkt_x_Linearisierung');
+    this.datatypes[88] = DataUInt8('Korrekturpunkt_y_Linearisierung');
+}
+ConfKessel.prototype = Object.create(ConfBase.prototype);
+ConfKessel.prototype.constructor = ConfKessel;
+
+function ConfSolar(monid, name) {
+    ConfBase.call(this, monid, name, 34);
+    this.datatypes[4] = DataEnum('Betriebsart', CONF_ENUM.solmode);
+    this.datatypes[5] = DataEnum('Verbraucher_Umschaltung', CONF_ENUM.solverb);
+    this.datatypes[7] = DataUInt8('Maximaltemperatur_Speicher_1');
+    this.datatypes[8] = DataUInt8('Minimaltemperatur_Speicher_1');
+    this.datatypes[18] = DataUInt8('Maximaltemperatur_Speicher_2');
+    this.datatypes[28] = DataScaled('Glykolanteil', 10);
+}
+ConfSolar.prototype = Object.create(ConfBase.prototype);
+ConfSolar.prototype.constructor = ConfSolar;
+
+function ConfStrategieUBA(monid, name) {
+    ConfBase.call(this, monid, name, 13);
+    this.datatypes[3] = DataEnum('Folgeumkehr', CONF_ENUM.folge);
+    this.datatypes[7] = DataUInt8('Anhebung_Sollwert_hydraulische_Weiche');
+}
+ConfStrategieUBA.prototype = Object.create(ConfBase.prototype);
+ConfStrategieUBA.prototype.constructor = ConfStrategieUBA;
+
+function ConfStrategieFM458(monid, name) {
+    ConfBase.call(this, monid, name, 20);
+    this.datatypes[5] = DataUInt8('Anzahl_freigegebener_Kessel_extern');
+    this.datatypes[7] = DataTempAussen('Schwelle_minimale_Kesselanzahl');
+    this.datatypes[8] = DataTempAussen('Schwelle_Freigabe_aller_Kessel');
+    this.datatypes[9] = DataUInt8('Max_Kessel_bei_warmer_Aussentemp');
+    this.datatypes[12] = DataUInt8('Kesselfolge_A');
+    this.datatypes[14] = DataUInt8('Kesselfolge_B');
+    this.datatypes[15] = DataUInt8('Kesselfolge_C');
+    this.datatypes[16] = DataUInt8('Kesselfolge_D');
+    this.datatypes[17] = DataTempAussen('Umschaltschwelle_A');
+    this.datatypes[18] = DataTempAussen('Umschaltschwelle_B');
+    this.datatypes[19] = DataTempAussen('Umschaltschwelle_C');
+}
+ConfStrategieFM458.prototype = Object.create(ConfBase.prototype);
+ConfStrategieFM458.prototype.constructor = ConfStrategieFM458;
+
+function ConfSchaltuhr(monid, name) {
+    ConfBase.call(this, monid, name, 6);
+    this.datatypes[2] = DataUInt8('Heizzeitverlaengerung');
+    this.datatypes[3] = DataUInt8('Ferientage');
+}
+ConfSchaltuhr.prototype = Object.create(ConfBase.prototype);
+ConfSchaltuhr.prototype.constructor = ConfSchaltuhr;
 
 // ------- Monitor & Conf type registries (from Python file) -------
 const monitor_types = {
@@ -601,32 +750,32 @@ const monitor_types = {
 };
 
 const conf_types = {
-    0x07: { name: "Heizkreis_1", datalen:62, dataclass: ConfHeizkreis },
-    0x08: { name: "Heizkreis_2", datalen:62, dataclass: ConfHeizkreis },
-    0x09: { name: "Heizkreis_3", datalen:62, dataclass: null },
-    0x0A: { name: "Heizkreis_4", datalen:62, dataclass: null },
+    0x07: { name: "Heizkreis_1", datalen:69, dataclass: ConfHeizkreis },
+    0x08: { name: "Heizkreis_2", datalen:69, dataclass: ConfHeizkreis },
+    0x09: { name: "Heizkreis_3", datalen:69, dataclass: ConfHeizkreis },
+    0x0A: { name: "Heizkreis_4", datalen:69, dataclass: ConfHeizkreis },
     0x0B: { name: "Außenparameter", datalen:12, dataclass: null },
-    0x0C: { name: "Warmwasser", datalen:41, dataclass: ConfWarmwasser },
+    0x0C: { name: "Warmwasser", datalen:48, dataclass: ConfWarmwasser },
     0x0D: { name: "Konfiguration_Modulauswahl", datalen:18, dataclass: null },
-    0x0E: { name: "Strategie_wandhaengend_UBA", datalen:18, dataclass: null },
-    0x10: { name: "Kessel_bodenstehend_conf", datalen:18, dataclass: null },
-    0x11: { name: "Schaltuhr_Kanal1", datalen:18, dataclass: null },
-    0x12: { name: "Schaltuhr_Kanal2", datalen:18, dataclass: null },
-    0x13: { name: "Schaltuhr_Kanal3", datalen:18, dataclass: null },
-    0x14: { name: "Schaltuhr_Kanal4", datalen:18, dataclass: null },
-    0x15: { name: "Schaltuhr_Kanal5", datalen:18, dataclass: null },
-    0x16: { name: "Heizkreis_5_conf", datalen:62, dataclass: ConfHeizkreis },
-    0x17: { name: "Schaltuhr_Kanal6", datalen:18, dataclass: null },
-    0x18: { name: "Heizkreis_6_conf", datalen:62, dataclass: null },
-    0x19: { name: "Schaltuhr_Kanal7", datalen:18, dataclass: null },
-    0x1A: { name: "Heizkreis_7_conf", datalen:62, dataclass: null },
-    0x1B: { name: "Schaltuhr_Kanal8", datalen:18, dataclass: null },
-    0x1C: { name: "Heizkreis_8_conf", datalen:62, dataclass: null },
-    0x1D: { name: "Schaltuhr_Kanal9", datalen:18, dataclass: null },
-    0x1F: { name: "Schaltuhr_Kanal10", datalen:18, dataclass: null },
-    0x20: { name: "Strategie_bodenstehend", datalen:12, dataclass: null },
-    0x24: { name: "Solar_conf", datalen:12, dataclass: null },
-    0x26: { name: "Strategie_FM458", datalen:12, dataclass: null }
+    0x0E: { name: "Strategie_UBA", datalen:13, dataclass: ConfStrategieUBA },
+    0x10: { name: "Kessel_bodenstehend_conf", datalen:90, dataclass: ConfKessel, shortname: "Kessel" },
+    0x11: { name: "Schaltuhr_1", datalen:6, dataclass: ConfSchaltuhr },
+    0x12: { name: "Schaltuhr_2", datalen:6, dataclass: ConfSchaltuhr },
+    0x13: { name: "Schaltuhr_3", datalen:6, dataclass: ConfSchaltuhr },
+    0x14: { name: "Schaltuhr_4", datalen:6, dataclass: ConfSchaltuhr },
+    0x15: { name: "Schaltuhr_5", datalen:6, dataclass: ConfSchaltuhr },
+    0x16: { name: "Heizkreis_5", datalen:69, dataclass: ConfHeizkreis },
+    0x17: { name: "Schaltuhr_6", datalen:6, dataclass: ConfSchaltuhr },
+    0x18: { name: "Heizkreis_6", datalen:69, dataclass: ConfHeizkreis },
+    0x19: { name: "Schaltuhr_7", datalen:6, dataclass: ConfSchaltuhr },
+    0x1A: { name: "Heizkreis_7", datalen:69, dataclass: ConfHeizkreis },
+    0x1B: { name: "Schaltuhr_8", datalen:6, dataclass: ConfSchaltuhr },
+    0x1C: { name: "Heizkreis_8", datalen:69, dataclass: ConfHeizkreis },
+    0x1D: { name: "Schaltuhr_9", datalen:6, dataclass: ConfSchaltuhr },
+    0x1F: { name: "Schaltuhr_10", datalen:6, dataclass: ConfSchaltuhr },
+    0x20: { name: "Strategie", datalen:34, dataclass: ConfStrategie },
+    0x24: { name: "Solar_conf", datalen:34, dataclass: ConfSolar, shortname: "Solar" },
+    0x26: { name: "Strategie_FM458", datalen:20, dataclass: ConfStrategieFM458 }
 };
 
 // reverse map of conf names to id (for reference; not used in read-only)
